@@ -11,7 +11,7 @@ set -euo pipefail
 #   export USE_VERTEX_AI="true"
 #   ./deploy_cloud_run.sh
 
-PROJECT_ID="${PROJECT_ID:-866990180798}"
+PROJECT_ID="${PROJECT_ID:-gen-lang-client-0530914396}"
 REGION="${REGION:-us-central1}"
 SERVICE_NAME="${SERVICE_NAME:-vyaparvaani}"
 USE_VERTEX_AI="${USE_VERTEX_AI:-false}"
