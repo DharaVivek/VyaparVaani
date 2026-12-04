@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     )
 
     gemini_api_key: str = ""
+    gemini_api_version: str = "v1alpha"
     use_vertex_ai: bool = False
     google_cloud_project: str = ""
     google_cloud_location: str = "us-central1"

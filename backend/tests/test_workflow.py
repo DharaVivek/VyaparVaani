@@ -18,6 +18,8 @@ from app.main import app
 def fresh_db(tmp_path):
     db_file = tmp_path / "test_vyaparvaani.db"
     settings.database_url = f"sqlite:///{db_file}"
+    settings.gemini_api_key = ""
+    settings.use_vertex_ai = False
     init_and_seed_db(force_reset=True)
     yield
 

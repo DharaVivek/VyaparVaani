@@ -111,6 +111,7 @@ class VoiceSessionManager:
         self.last_noise_db: int = 74
         self.last_confidence: float = 0.92
         self.last_language: str = "hinglish"
+        self.last_user_text: str = "(Live Audio Session)"
         self.live_session = None
         self._live_task: Optional[asyncio.Task] = None
         self._cancelled_call_ids: set[str] = set()
@@ -157,6 +158,7 @@ class VoiceSessionManager:
         self.last_noise_db = noise_db
         self.last_confidence = acoustic_confidence
         self.last_language = language_hint
+        self.last_user_text = text
         self._pending_turn_start = time.perf_counter()
 
         if barge_in:
@@ -274,7 +276,10 @@ class VoiceSessionManager:
                     location=settings.google_cloud_location,
                 )
             else:
-                client = genai.Client(api_key=settings.gemini_api_key)
+                client = genai.Client(
+                    api_key=settings.gemini_api_key,
+                    http_options={"api_version": settings.gemini_api_version},
+                )
 
             config = types.LiveConnectConfig(
                 response_modalities=["AUDIO"],
@@ -322,6 +327,7 @@ class VoiceSessionManager:
                             await self.emit({"type": "interrupted", "reason": "User speech interrupted agent"})
 
                         if sc.input_transcription and sc.input_transcription.text:
+                            self.last_user_text = sc.input_transcription.text
                             await self.emit(
                                 {"type": "user_transcript", "text": sc.input_transcription.text}
                             )
@@ -383,38 +389,57 @@ class VoiceSessionManager:
             )
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        if name == "stage_msme_order":
-            res = execute_order_workflow(
-                customer_query=args.get("customer_name", ""),
-                raw_items=args.get("items", []),
-                upi_received=float(args.get("upi_received", 0) or 0),
-                language=args.get("language", self.last_language),
-                noise_db=self.last_noise_db,
-                acoustic_confidence=float(args.get("acoustic_confidence", self.last_confidence) or self.last_confidence),
-                spoken_input="(Live Audio Session)",
-                session_id=self.session_id,
-            )
-            if res.get("tx_id") and res.get("status") != "CLARIFICATION_NEEDED":
-                self.active_tx_id = res["tx_id"]
-            return res
+        try:
+            if name == "stage_msme_order":
+                raw_items = args.get("items", [])
+                if isinstance(raw_items, str):
+                    try:
+                        raw_items = json.loads(raw_items)
+                    except Exception:
+                        raw_items = parse_msme_utterance(raw_items, self.last_language)["items"]
+                norm_items: list[dict[str, Any]] = []
+                for it in (raw_items or []):
+                    if isinstance(it, dict):
+                        sku_q = it.get("sku_query") or it.get("sku") or it.get("name") or it.get("item") or ""
+                        qty_v = int(it.get("qty") or it.get("quantity") or 1)
+                        if sku_q:
+                            norm_items.append({"sku_query": str(sku_q), "qty": qty_v})
+                    elif isinstance(it, str):
+                        norm_items.extend(parse_msme_utterance(it, self.last_language)["items"])
 
-        if name == "confirm_staged_order":
-            tx_id = args.get("tx_id") or self.active_tx_id
-            if not tx_id:
-                return {"error": "No active staged transaction to confirm."}
-            return commit_transaction(tx_id)
+                if not norm_items and self.last_user_text:
+                    norm_items = parse_msme_utterance(self.last_user_text, self.last_language)["items"]
 
-        if name == "undo_recent_order":
-            tx_id = args.get("tx_id") or self.active_tx_id
-            if not tx_id:
-                return {"error": "No recent transaction to undo."}
-            try:
-                return undo_transaction(tx_id)
-            except ValueError as exc:
-                return {"error": str(exc)}
+                res = execute_order_workflow(
+                    customer_query=str(args.get("customer_name", "")),
+                    raw_items=norm_items,
+                    upi_received=float(args.get("upi_received", 0) or 0),
+                    language=str(args.get("language", self.last_language) or self.last_language),
+                    noise_db=self.last_noise_db,
+                    acoustic_confidence=float(args.get("acoustic_confidence", self.last_confidence) or self.last_confidence),
+                    spoken_input=self.last_user_text,
+                    session_id=self.session_id,
+                )
+                if res.get("tx_id") and res.get("status") != "CLARIFICATION_NEEDED":
+                    self.active_tx_id = res["tx_id"]
+                return res
 
-        if name == "get_customer_status":
-            cust = match_customer(args.get("customer_name", ""))
-            return cust or {"error": "Customer not found"}
+            if name == "confirm_staged_order":
+                tx_id = args.get("tx_id") or self.active_tx_id
+                if not tx_id:
+                    return {"error": "No active staged transaction to confirm."}
+                return commit_transaction(str(tx_id))
 
-        return {"error": f"Unknown tool {name}"}
+            if name == "undo_recent_order":
+                tx_id = args.get("tx_id") or self.active_tx_id
+                if not tx_id:
+                    return {"error": "No recent transaction to undo."}
+                return undo_transaction(str(tx_id))
+
+            if name == "get_customer_status":
+                cust = match_customer(str(args.get("customer_name", "")))
+                return cust or {"error": "Customer not found"}
+
+            return {"error": f"Unknown tool {name}"}
+        except Exception as exc:
+            return {"error": str(exc)}

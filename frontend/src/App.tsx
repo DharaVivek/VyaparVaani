@@ -112,6 +112,7 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [lastTtfaMs, setLastTtfaMs] = useState(410);
   const [busy, setBusy] = useState(false);
+  const [mutating, setMutating] = useState(false);
   const [undoSecondsLeft, setUndoSecondsLeft] = useState(0);
   const [msmeScaleCount, setMsmeScaleCount] = useState(100);
 
@@ -202,21 +203,51 @@ export default function App() {
           audioEngine.speakText(msg.text, msg.transaction?.language || language);
         }
         setBusy(false);
+      } else if (msg.type === "agent_transcript_delta" && msg.text) {
+        setTurns((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.id.startsWith("ag-stream-")) {
+            return [
+              ...prev.slice(0, -1),
+              { ...last, text: last.text + msg.text, ttfaMs: lastTtfaMs },
+            ];
+          }
+          return [
+            ...prev,
+            {
+              id: `ag-stream-${Date.now()}`,
+              role: "agent",
+              text: msg.text,
+              ttfaMs: lastTtfaMs,
+              timestamp: new Date().toLocaleTimeString(),
+            },
+          ];
+        });
       } else if (msg.type === "tool_executed" && msg.result) {
         if (msg.result.tx_id) setActiveTx(msg.result);
         if (msg.dashboard) setDashboard(msg.dashboard);
-      } else if (msg.type === "turn_complete" && msg.dashboard) {
-        setDashboard(msg.dashboard);
-      } else if (msg.type === "user_transcript" && msg.text && dashboard?.mode === "gemini_live") {
-        setTurns((prev) => [
-          ...prev,
-          {
-            id: `usr-${Date.now()}`,
-            role: "user",
-            text: msg.text,
-            timestamp: new Date().toLocaleTimeString(),
-          },
-        ]);
+      } else if (msg.type === "turn_complete") {
+        if (msg.dashboard) setDashboard(msg.dashboard);
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.id.startsWith("ag-stream-") ? { ...t, id: t.id.replace("ag-stream-", "ag-") } : t
+          )
+        );
+        setBusy(false);
+      } else if (msg.type === "user_transcript" && msg.text) {
+        setTurns((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.role === "user" && last.text === msg.text) return prev;
+          return [
+            ...prev,
+            {
+              id: `usr-${Date.now()}`,
+              role: "user",
+              text: msg.text,
+              timestamp: new Date().toLocaleTimeString(),
+            },
+          ];
+        });
       }
     };
 
@@ -362,58 +393,68 @@ export default function App() {
   };
 
   const confirmActiveTx = async () => {
-    if (!activeTx) return;
-    setBusy(true);
-    const res = await fetch(`/api/transactions/${activeTx.tx_id}/confirm`, { method: "POST" });
-    if (res.ok) {
-      const data = await res.json();
-      setActiveTx(data.transaction);
-      setDashboard(data.dashboard);
-      const msg = `Confirmed! ${data.transaction.tx_id} committed. WhatsApp GST bill ready.`;
-      setTurns((prev) => [
-        ...prev,
-        { id: `c-${Date.now()}`, role: "agent", text: msg, ttfaMs: 240, tx: data.transaction, timestamp: new Date().toLocaleTimeString() },
-      ]);
-      if (voiceFeedback) audioEngine.speakText(msg, data.transaction.language);
+    if (!activeTx || mutating) return;
+    setMutating(true);
+    try {
+      const res = await fetch(`/api/transactions/${activeTx.tx_id}/confirm`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        setActiveTx(data.transaction);
+        setDashboard(data.dashboard);
+        const msg = `Confirmed! ${data.transaction.tx_id} committed. WhatsApp GST bill ready.`;
+        setTurns((prev) => [
+          ...prev,
+          { id: `c-${Date.now()}`, role: "agent", text: msg, ttfaMs: 240, tx: data.transaction, timestamp: new Date().toLocaleTimeString() },
+        ]);
+        if (voiceFeedback) audioEngine.speakText(msg, data.transaction.language);
+      }
+    } finally {
+      setMutating(false);
     }
-    setBusy(false);
   };
 
   const undoActiveTx = async () => {
-    if (!activeTx) return;
-    setBusy(true);
-    const res = await fetch(`/api/transactions/${activeTx.tx_id}/undo`, { method: "POST" });
-    if (res.ok) {
-      const data = await res.json();
-      setActiveTx(data.transaction);
-      setDashboard(data.dashboard);
-      const msg = `Undo successful! ${data.transaction.tx_id} rolled back.`;
-      setTurns((prev) => [
-        ...prev,
-        { id: `u-${Date.now()}`, role: "agent", text: msg, ttfaMs: 210, tx: data.transaction, timestamp: new Date().toLocaleTimeString() },
-      ]);
-      if (voiceFeedback) audioEngine.speakText(msg, data.transaction.language);
+    if (!activeTx || mutating) return;
+    setMutating(true);
+    try {
+      const res = await fetch(`/api/transactions/${activeTx.tx_id}/undo`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        setActiveTx(data.transaction);
+        setDashboard(data.dashboard);
+        const msg = `Undo successful! ${data.transaction.tx_id} rolled back.`;
+        setTurns((prev) => [
+          ...prev,
+          { id: `u-${Date.now()}`, role: "agent", text: msg, ttfaMs: 210, tx: data.transaction, timestamp: new Date().toLocaleTimeString() },
+        ]);
+        if (voiceFeedback) audioEngine.speakText(msg, data.transaction.language);
+      }
+    } finally {
+      setMutating(false);
     }
-    setBusy(false);
   };
 
   const handleHitlDecision = async (txId: string, decision: "APPROVE" | "HOLD") => {
-    setBusy(true);
-    const res = await fetch(`/api/hitl/${txId}/resolve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        decision,
-        approver_name: "Rajesh Gupta (Owner)",
-        note: decision === "APPROVE" ? "Trusted mandi buyer; 7-day override OK" : "Hold until prior dues cleared",
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setDashboard(data.dashboard);
-      if (activeTx?.tx_id === txId) setActiveTx(data.transaction);
+    if (mutating) return;
+    setMutating(true);
+    try {
+      const res = await fetch(`/api/hitl/${txId}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision,
+          approver_name: "Rajesh Gupta (Owner)",
+          note: decision === "APPROVE" ? "Trusted mandi buyer; 7-day override OK" : "Hold until prior dues cleared",
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setDashboard(data.dashboard);
+        if (activeTx?.tx_id === txId) setActiveTx(data.transaction);
+      }
+    } finally {
+      setMutating(false);
     }
-    setBusy(false);
   };
 
   const handleResetDemo = async () => {
@@ -686,7 +727,6 @@ export default function App() {
                   {DEMO_SCENARIOS.map((sc) => (
                     <button
                       key={sc.id}
-                      disabled={busy}
                       onClick={() => {
                         setLanguage(sc.language);
                         setNoiseDb(sc.noiseDb);
@@ -780,15 +820,15 @@ export default function App() {
                         <>
                           <button
                             onClick={confirmActiveTx}
-                            disabled={busy}
-                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm flex items-center gap-1.5"
+                            disabled={mutating}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm flex items-center gap-1.5 disabled:opacity-50"
                           >
                             <CheckCircle2 className="w-4 h-4" /> Confirm &amp; Commit
                           </button>
                           <button
                             onClick={undoActiveTx}
-                            disabled={busy}
-                            className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm"
+                            disabled={mutating}
+                            className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm disabled:opacity-50"
                           >
                             Cancel
                           </button>
@@ -798,8 +838,8 @@ export default function App() {
                       {activeTx.status === "COMMITTED" && undoSecondsLeft > 0 && (
                         <button
                           onClick={undoActiveTx}
-                          disabled={busy}
-                          className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-sm flex items-center gap-1.5"
+                          disabled={mutating}
+                          className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-sm flex items-center gap-1.5 disabled:opacity-50"
                         >
                           <Undo2 className="w-4 h-4" /> Voice Undo ({undoSecondsLeft}s)
                         </button>
@@ -1007,15 +1047,15 @@ export default function App() {
                         <div className="flex gap-2">
                           <button
                             onClick={() => handleHitlDecision(h.tx_id, "APPROVE")}
-                            disabled={busy}
-                            className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white font-bold text-sm flex items-center gap-1.5"
+                            disabled={mutating}
+                            className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white font-bold text-sm flex items-center gap-1.5 disabled:opacity-50"
                           >
                             <CheckCircle2 className="w-4 h-4" /> Approve Once
                           </button>
                           <button
                             onClick={() => handleHitlDecision(h.tx_id, "HOLD")}
-                            disabled={busy}
-                            className="px-4 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-sm flex items-center gap-1.5"
+                            disabled={mutating}
+                            className="px-4 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-sm flex items-center gap-1.5 disabled:opacity-50"
                           >
                             <XCircle className="w-4 h-4" /> Hold Order
                           </button>

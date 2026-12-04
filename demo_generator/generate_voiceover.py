@@ -55,6 +55,7 @@ async def _synth_gemini(text: str, voice_style: str, out_wav: Path) -> bool:
         from google import genai
         from google.genai import types
 
+        api_ver = os.getenv("GEMINI_API_VERSION", "v1alpha")
         client = (
             genai.Client(
                 vertexai=True,
@@ -62,7 +63,7 @@ async def _synth_gemini(text: str, voice_style: str, out_wav: Path) -> bool:
                 location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
             )
             if use_vertex
-            else genai.Client(api_key=api_key)
+            else genai.Client(api_key=api_key, http_options={"api_version": api_ver})
         )
         model = os.getenv("GEMINI_LIVE_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025")
         voice_name = "Puck" if "customer" in voice_style else os.getenv("GEMINI_VOICE_NAME", "Aoede")
@@ -144,9 +145,17 @@ def _synth_macos_say(text: str, voice_style: str, out_wav: Path) -> None:
 
 async def generate_all_voiceovers() -> list[dict]:
     results = []
+    force_tts = os.getenv("FORCE_TTS", "0") == "1"
     for scene in SCENES:
         raw_wav = OUT_AUDIO_DIR / f"{scene['id']}_raw.wav"
         final_wav = OUT_AUDIO_DIR / f"{scene['id']}.wav"
+
+        if not force_tts and final_wav.exists() and final_wav.stat().st_size > 1000:
+            with wave.open(str(final_wav), "rb") as wf:
+                dur = wf.getnframes() / float(wf.getframerate())
+            print(f"Reusing existing {final_wav.name} ({dur:.2f}s)")
+            results.append({**scene, "wav_path": str(final_wav), "actual_duration": dur, "tts_backend": "cached"})
+            continue
 
         print(f"Synthesizing {scene['id']} ({scene['voice_style']})...")
         ok = await _synth_gemini(scene["script"], scene["voice_style"], raw_wav)
