@@ -1,0 +1,15 @@
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+**/.venv/
+**/node_modules/
+**/__pycache__/
+**/*.pyc
+**/*.db
+server.log
+.uvicorn.pid
+demo_generator/
+docs/
+frontend/dist/
